@@ -1,8 +1,7 @@
 # Contrato del chat
 
 Qué se dicen la app, Orbit y core-api para el chat 1 a 1 y para avisar a la app de otros cambios
-sin mostrar nada (eventos `silent`). **Describe lo que se va a construir, no lo que Orbit hace
-hoy.** Un cambio aquí se acuerda antes de programarlo.
+sin mostrar nada (eventos `silent`). Un cambio aquí se acuerda antes de programarlo.
 
 ## Quién hace qué
 
@@ -82,7 +81,8 @@ acepta en la URL, porque las URL quedan en los registros.
 
 Orbit exige un access token vigente de core-api: firma RS256 con una llave de
 `/api/v1/auth/jwks.json`, `iss` y `aud` de core-api, `token_use` igual a `access`, y `exp` y
-`user_id` presentes. Si no, responde **401** y no abre la conexión.
+`user_id` presentes. Si no, responde **401** y no abre la conexión. Si no puede leer las llaves de
+core-api responde **503**: el token quizá sirve, así que la app reconecta con espera sin renovarlo.
 
 Una persona puede tener varios dispositivos conectados a la vez.
 
@@ -159,6 +159,12 @@ persona. Un bloqueo se responde igual que una conversación inexistente, para no
 
 Orbit manda un ping cada 30 segundos y cierra si no hay respuesta en 10. El access token dura 15
 minutos: la app puede renovarlo y reconectar antes de `expires_at` para que no se note.
+
+Cada persona puede mandar 20 eventos seguidos y después 2 por segundo, sumando sus dispositivos.
+Lo que pase de ahí recibe `rate_limited`; tras 10 seguidos, el siguiente cierra con 4429.
+
+Un cliente que dejó de leer puede ver la conexión cortada sin código: el aviso tampoco le llega.
+La app trata un corte sin código como 4408.
 
 Las esperas empiezan en 1 segundo, se duplican hasta 30 y llevan una parte al azar.
 
@@ -271,13 +277,15 @@ con una llave distinta de la que usa Orbit para llamar a core-api, y `X-Trace-ID
 ```
 
 Orbit lo entrega siempre con `type: "silent"`; por aquí no se pueden mandar mensajes del chat.
-Admite de 1 a 500 `user_ids` y hasta 4 KB de `data`.
+Admite de 1 a 500 `user_ids` y hasta 4 KB de `data`, que es un objeto. `event` se escribe como
+`notification.created`: dos partes en minúsculas, con números o `_`. No se admiten otros campos.
 
 | Respuesta | Cuándo |
 |---|---|
 | 202 | Aceptado, aunque ningún destinatario esté conectado |
 | 400 | Falta un campo, no es válido o pasa del límite |
 | 401 | Llave incorrecta |
+| 503 | Orbit se está apagando |
 
 core-api avisa después de guardar el cambio, sin retrasar la respuesta a quien lo hizo: espera a
 Orbit 2 segundos como máximo y, si falla, lo anota en los logs y sigue. No reintenta.
