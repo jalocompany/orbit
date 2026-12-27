@@ -1,0 +1,51 @@
+name: CI
+
+# Pull request o push a main → módulos, formato, vet, build y pruebas.
+# No publica ni despliega nada.
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+# Solo importa el último commit de cada rama.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # Lo mismo que `make check`, paso por paso para que el log diga qué falló.
+  checks:
+    name: Checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: |
+            go.sum
+            base/go.sum
+
+      - name: Modules
+        run: make mod-check
+
+      - name: Format
+        run: make fmt-check
+
+      - name: Vet
+        run: make vet
+
+      - name: Build
+        run: make build
+
+      - name: Tests
+        run: make test
+
+      - name: Base library tests
+        run: make test-base
