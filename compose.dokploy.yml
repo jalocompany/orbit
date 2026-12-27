@@ -1,0 +1,70 @@
+# Orbit en Dokploy: el WebSocket del chat.
+#
+# Traefik publica solo PORT. INTERNAL_PORT queda en la red interna: por ahí core-api manda
+# los eventos silenciosos.
+#
+# Una sola instancia: con EVENT_BUS=memory, dos no se verían entre sí.
+#
+# Obligatorias:
+#   DOCKER_IMAGE, DOCKER_TAG
+#   SERVICE_NAME            orbit-stg | orbit-prod. Es el nombre al que llama core-api
+#                           (allá, ORBIT_URL=http://<SERVICE_NAME>:8081).
+#   DOMAIN                  Dominio público del chat.
+#   CORE_API_URL            http://core-api-stg:8080, sin ruta. Para leer sus llaves públicas.
+#   CORE_API_MESSAGES_URL   http://core-api-stg:8082, sin ruta. Su MESSAGING_PORT.
+#   MESSAGING_API_KEY       Llave para llamar a core-api. La misma que allá.
+#   ORBIT_API_KEY           Llave con la que llama core-api. La misma que allá y distinta de la otra.
+# Opcionales: las que tienen valor por defecto aquí abajo.
+
+services:
+  orbit:
+    image: ${DOCKER_IMAGE:?DOCKER_IMAGE is required}:${DOCKER_TAG:?DOCKER_TAG is required}
+    container_name: ${SERVICE_NAME:?SERVICE_NAME is required}
+    pull_policy: always
+    restart: unless-stopped
+    # Al apagarse cierra las conexiones con aviso y termina de guardar lo recibido.
+    stop_grace_period: 20s
+    mem_limit: 128m
+    environment:
+      ENVIRONMENT: ${ENVIRONMENT:-production}
+      PORT: ${PORT:-8080}
+      INTERNAL_PORT: ${INTERNAL_PORT:-8081}
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      # Tope blando del recolector de Go, por debajo de mem_limit.
+      GOMEMLIMIT: ${GOMEMLIMIT:-100MiB}
+      CORE_API_URL: ${CORE_API_URL:?CORE_API_URL is required}
+      CORE_API_MESSAGES_URL: ${CORE_API_MESSAGES_URL:?CORE_API_MESSAGES_URL is required}
+      MESSAGING_API_KEY: ${MESSAGING_API_KEY:?MESSAGING_API_KEY is required}
+      ORBIT_API_KEY: ${ORBIT_API_KEY:?ORBIT_API_KEY is required}
+      # Los mismos valores que en core-api.
+      JWT_ISSUER: ${JWT_ISSUER:-jalo-api}
+      JWT_AUDIENCE: ${JWT_AUDIENCE:-jalo-api}
+      EVENT_BUS: ${EVENT_BUS:-memory}
+    expose:
+      - "${PORT:-8080}"
+      - "${INTERNAL_PORT:-8081}"
+    healthcheck:
+      # /live y no /health: si core-api falla, sacar a Orbit de Traefik no lo arregla.
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:$${PORT}/live || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 5s
+    labels:
+      - "traefik.enable=true"
+      - "traefik.docker.network=dokploy-network"
+      - "traefik.http.routers.${SERVICE_NAME}.rule=Host(`${DOMAIN:?DOMAIN is required}`)"
+      - "traefik.http.routers.${SERVICE_NAME}.entrypoints=websecure"
+      - "traefik.http.routers.${SERVICE_NAME}.tls.certresolver=letsencrypt"
+      - "traefik.http.services.${SERVICE_NAME}.loadbalancer.server.port=${PORT:-8080}"
+    networks:
+      - dokploy-network
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+networks:
+  dokploy-network:
+    external: true
