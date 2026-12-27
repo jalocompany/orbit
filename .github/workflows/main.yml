@@ -1,20 +1,26 @@
-name: CI
+name: CI/CD
 
-# Pull request o push a main → módulos, formato, vet, build y pruebas.
-# No publica ni despliega nada.
+# Pull request o push a main  → checks + imagen construida y arrancada, sin publicar.
+# Tag vX.Y.Z (o vX.Y.Z-rc.N)  → lo mismo, y publica <registry>/orbit:vX.Y.Z.
+#
+# Nunca despliega: instalar una versión es elegir DOCKER_TAG en Dokploy.
+#
+# Secrets para publicar: REGISTRY_USERNAME y REGISTRY_PASSWORD (los de los otros repos).
+# Variables opcionales: REGISTRY_URL y REGISTRY_IMAGE_NAME.
 
 on:
   pull_request:
   push:
     branches: [main]
+    tags: ['v*.*.*']
 
 permissions:
   contents: read
 
-# Solo importa el último commit de cada rama.
+# En ramas y PRs solo importa el último commit. Una publicación nunca se corta.
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
 
 jobs:
   # Lo mismo que `make check`, paso por paso para que el log diga qué falló.
@@ -49,3 +55,66 @@ jobs:
 
       - name: Base library tests
         run: make test-base
+
+  image:
+    name: Image
+    needs: checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    env:
+      IMAGE: ${{ vars.REGISTRY_URL || 'registry.jalocompany.tech' }}/${{ vars.REGISTRY_IMAGE_NAME || 'orbit' }}
+      VERSION: ${{ github.ref_type == 'tag' && github.ref_name || 'dev' }}
+
+    steps:
+      # Antes de construir: un tag mal escrito o sin credenciales falla en segundos.
+      - name: Validate release
+        if: github.ref_type == 'tag'
+        env:
+          REGISTRY_USERNAME: ${{ secrets.REGISTRY_USERNAME }}
+          REGISTRY_PASSWORD: ${{ secrets.REGISTRY_PASSWORD }}
+        run: |
+          if ! [[ "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::El tag $VERSION no es vX.Y.Z"
+            exit 1
+          fi
+          if [ -z "$REGISTRY_USERNAME" ] || [ -z "$REGISTRY_PASSWORD" ]; then
+            echo "::error::Faltan los secrets REGISTRY_USERNAME y REGISTRY_PASSWORD"
+            exit 1
+          fi
+
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: docker_images/app/Dockerfile.app
+          platforms: linux/amd64
+          load: true
+          provenance: false
+          tags: ${{ env.IMAGE }}:${{ env.VERSION }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.version=${{ env.VERSION }}
+          build-args: |
+            VERSION=${{ env.VERSION }}
+            COMMIT=${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Smoke test
+        run: bash scripts/smoke_image.sh "$IMAGE:$VERSION"
+
+      - name: Publish
+        if: github.ref_type == 'tag'
+        env:
+          REGISTRY_USERNAME: ${{ secrets.REGISTRY_USERNAME }}
+          REGISTRY_PASSWORD: ${{ secrets.REGISTRY_PASSWORD }}
+        run: |
+          echo "$REGISTRY_PASSWORD" | docker login "${IMAGE%%/*}" -u "$REGISTRY_USERNAME" --password-stdin
+          docker push "$IMAGE:$VERSION"
+          echo "Publicada \`$IMAGE:$VERSION\`" >> "$GITHUB_STEP_SUMMARY"
