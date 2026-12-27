@@ -1,96 +1,56 @@
-# Orbit WebSocket Chat Service
+# Orbit
 
-Orbit is a high-performance WebSocket messaging service built with Go, following the **Hexagonal Architecture** (Ports and Adapters) pattern. It serves as a real-time communication layer, managing active user sessions, message persistence, and asynchronous broadcasting.
+El servicio de WebSocket del chat de Jalo, en Go. Mantiene las conexiones de la app, pide a
+core-api guardar cada mensaje y lo entrega. No tiene base de datos ni decide permisos.
 
-## 🚀 Features
+[docs/contrato-chat.md](docs/contrato-chat.md) define los eventos y las rutas.
 
-- **Real-time Messaging**: Low-latency communication using WebSockets.
-- **Asynchronous Broadcasting**: Utilizes **RabbitMQ** to distribute messages across multiple server nodes.
-- **User-to-User Routing**: Intelligent message routing based on Recipient IDs.
-- **Session Management**: Tracks active connections and notifies external systems about user status.
-- **Multiplexer**: Intelligent routing for group messages via external Multiplexer API.
-- **Persistence**: Automatically saves all incoming messages to a Core API.
-- **Security**: JWT Authentication (RS256) for all connections.
-- **Observability**: Structured logging with Trace IDs for request tracking.
+## Puertos y rutas
 
-## 🏗️ Architecture
+| Puerto | Ruta | Para qué |
+|---|---|---|
+| `PORT` (8080), público | `GET /v1/chat` | WebSocket de la app |
+| | `GET /health` | 200 si el bus y core-api responden; si no, 503 y cuál falla |
+| | `GET /live` | 204 mientras el proceso responda. Lo usa el healthcheck del contenedor |
+| `INTERNAL_PORT` (8081), solo red interna | `POST /internal/v1/events` | core-api manda eventos silenciosos |
 
-The project follows a modular hexagonal design:
-
-- **Core/Entities**: Clean business models (`SessionMessage`, `MessageReceived`).
-- **Core/Ports**: Interface definitions for services (User Notifications, Message Store, Multiplexer).
-- **Core/Services**: Business logic implementations with Factory support for **Mock/HTTP** switching.
-- **Adapters/Inbound**:
-  - **WebSocket Handlers**: Manages the connection lifecycle.
-  - **Middlewares**: Auth (JWT) and Logger.
-
-## 🛠️ Tech Stack
-
-- **Go**: Primary language.
-- **RabbitMQ**: Message bus for scaling and delivery.
-- **Coder/Websocket**: Robust WebSocket implementation.
-- **Docker Compose**: For local infrastructure.
-
-## 🚦 Getting Started
-
-### Prerequisites
-
-- Go 1.21+
-- Docker & Docker Compose
-
-### 1. Infrastructure Setup
-Spin up RabbitMQ using the provided configuration:
-```bash
-docker-compose up -d
-```
-
-### 2. Configuration
-Create a `.env.dev` file inside `.envs/` (or use existing ones) with the following variables:
-```bash
-PORT=8003
-CORE_API_URL=mock # Change to real URL for production
-MULTIPLEXER_API_URL=mock # Groups routing logic
-RABBITMQ_URL=amqp://guest:guest@localhost:5672/
-RABBITMQ_EXCHANGE=orbit.chat
-JWT_PUBLIC_KEY=-----BEGIN PUBLIC KEY----- ...
-```
-
-### 3. Run the Server
-```bash
-go run cmd/main.go
-```
-
-### 4. Testing with CLI Client
-We provide a colored CLI tool to simulate multiple users:
-```bash
-# Compile the tool
-go build -o ws-test cmd/test-client/main.go
-
-# Run for different users (requires test_users.json)
-./ws-test user_1
-./ws-test user_2
-```
-
-## ✅ Tests
+## Ejecutar
 
 ```bash
-make check   # módulos, formato, vet, build y pruebas: lo mismo que el CI
-make test    # solo las pruebas de Orbit
+mkdir -p .envs && cp .env.example .envs/.env.local   # y pon las dos llaves
+go run ./cmd/orbit
 ```
 
-Las pruebas usan un bus en memoria, así que no necesitan RabbitMQ.
+[.env.example](.env.example) explica cada variable.
 
-## 📄 Contrato del chat
+## Pruebas
 
-[docs/contrato-chat.md](docs/contrato-chat.md) define los eventos y rutas que se van a construir.
+```bash
+make check   # lo mismo que el CI
+make test    # solo Orbit, con core-api simulado
+```
 
-## 🧪 Development & Mocks
+## Código
 
-Orbit is designed to be independent of external APIs during development. By setting `CORE_API_URL=mock`, the system will use internal mocks for:
-- User Notifications (Log only).
-- Message Storage (Log only).
+| Carpeta | Qué hay |
+|---|---|
+| `internal/core/protocol` | Los eventos del WebSocket |
+| `internal/core/auth` | Validación del access token |
+| `internal/adapters/inbound/chat` | Conexiones, límites y entrega |
+| `internal/adapters/inbound/internalapi` | La ruta que llama core-api |
+| `internal/adapters/outbound` | core-api, sus llaves públicas y el bus |
+| `internal/server` | Une las piezas; arranque y apagado |
+| `base/` | Copia de una librería. Orbit ya no la usa |
 
-This allows frontend or core development without needing all services running.
+## Una sola instancia
 
----
-*Built with ❤️ by the Jalo Team.*
+`EVENT_BUS=memory` entrega dentro del proceso, así que dos instancias no se verían entre sí. Para
+tener varias hay que agregar un bus compartido en `internal/adapters/outbound/bus`.
+
+Al reiniciar, Orbit cierra las conexiones con 1001 y termina de guardar lo recibido. La app
+reconecta y recupera del historial lo que no le llegó.
+
+## Publicar
+
+Un tag `vX.Y.Z` o `vX.Y.Z-rc.N` publica `registry.jalocompany.tech/orbit:<tag>`. No despliega: la
+versión se elige con `DOCKER_TAG` en Dokploy, con [compose.dokploy.yml](compose.dokploy.yml).

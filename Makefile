@@ -22,7 +22,7 @@ vet: ## go vet
 build: ## Compila todos los paquetes
 	go build ./...
 
-test: ## Pruebas de Orbit con detector de carreras; no necesitan RabbitMQ
+test: ## Pruebas de Orbit con detector de carreras; core-api va simulado
 	go test -race -count=1 ./...
 
 test-base: ## Pruebas de la librería copiada en base/
