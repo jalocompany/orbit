@@ -1,7 +1,8 @@
 # Contrato del chat
 
-Qué se dicen la app, Orbit y core-api para el chat 1 a 1. **Describe lo que se va a construir, no
-lo que Orbit hace hoy.** Un cambio aquí se acuerda antes de programarlo.
+Qué se dicen la app, Orbit y core-api para el chat 1 a 1 y para avisar a la app de otros cambios
+sin mostrar nada (eventos `silent`). **Describe lo que se va a construir, no lo que Orbit hace
+hoy.** Un cambio aquí se acuerda antes de programarlo.
 
 ## Quién hace qué
 
@@ -9,7 +10,7 @@ lo que Orbit hace hoy.** Un cambio aquí se acuerda antes de programarlo.
 |---|---|
 | App | Envía por el WebSocket. Lee conversaciones e historial por la API. |
 | Orbit | Mantiene las conexiones, pide a core-api guardar cada mensaje y lo entrega. No guarda nada ni decide permisos. |
-| core-api | Decide quién puede escribir, guarda los mensajes y dice a quién entregarlos. Es la fuente de verdad. |
+| core-api | Decide quién puede escribir, guarda los mensajes y dice a quién entregarlos. Le pide a Orbit mandar los eventos silenciosos. Es la fuente de verdad. |
 
 ```
 app ── message.send ──▶ Orbit ── POST /internal/v1/messages ──▶ core-api
@@ -87,32 +88,56 @@ Una persona puede tener varios dispositivos conectados a la vez.
 
 ### Formato
 
-Cada evento es un objeto JSON en un mensaje de texto:
+Cada evento es un objeto JSON en un mensaje de texto, con los mismos tres campos en ambos sentidos:
 
 ```json
-{ "type": "message.send", "data": { } }
+{ "type": "message", "event": "message.new", "data": { } }
 ```
 
-Quien reciba un `type` que no conoce lo ignora si es la app, o responde `unknown_event` si es Orbit.
+`type` es la categoría y `event` dice qué pasó. La app decide primero por `type`:
+
+| `type` | Para qué | Qué hace la app |
+|---|---|---|
+| `message` | Mensajes del chat | Lo muestra en la conversación |
+| `silent` | Cambios en la app que no son mensajes | Actualiza datos o contadores, sin mostrar un aviso |
+| `system` | La propia conexión y la respuesta a un envío | Lo maneja por dentro |
+
+La app ignora los `type` y `event` que no conoce, así que se pueden añadir sin romper versiones
+viejas. Orbit responde `unknown_event` a lo que no conoce.
 
 ### Eventos
 
-| Evento | Dirección | `data` |
-|---|---|---|
-| `connection.ready` | Orbit → app | `user_id`, `expires_at` (cuándo vence el token) |
-| `message.send` | app → Orbit | `client_id`, `conversation_id`, `text` |
-| `message.ack` | Orbit → app | `message`. Solo al dispositivo que envió |
-| `message.new` | Orbit → app | `message`. A los dispositivos de la otra persona y a los demás de quien envió |
-| `error` | Orbit → app | `code`, `message`, `retryable`, y `client_id` si responde a un envío |
+| `type` | `event` | Dirección | `data` |
+|---|---|---|---|
+| `message` | `message.send` | app → Orbit | `client_id`, `conversation_id`, `text` |
+| `message` | `message.new` | Orbit → app | `message`. A los dispositivos de la otra persona y a los demás de quien envió |
+| `silent` | `notification.created` | Orbit → app | `notification_id` |
+| `system` | `connection.ready` | Orbit → app | `user_id`, `expires_at` (cuándo vence el token) |
+| `system` | `message.ack` | Orbit → app | `message`. Solo al dispositivo que envió |
+| `system` | `error` | Orbit → app | `code`, `message`, `retryable`, y `client_id` si responde a un envío |
 
 A cada `message.send` le corresponde un `message.ack` o un `error` con el mismo `client_id`.
+
+### Eventos silenciosos
+
+Avisan de que algo cambió para que la app lo vuelva a pedir. El primero es `notification.created`:
+al recibirlo, la app consulta `GET /notifications/summary/` y, si la bandeja está abierta, también
+la lista.
+
+- **Llevan ids, no contenido.** El dato se pide a core-api, que revisa los permisos.
+- **No se guardan ni se reintentan.** Pueden perderse o llegar repetidos, y la app funciona igual.
+- **Llegan a todos los dispositivos conectados** de cada destinatario. Con la app cerrada, el aviso
+  sigue siendo un push.
+
+Un `event` nuevo se anota en la tabla de arriba con su `data`. Orbit no necesita cambios para
+entregarlo.
 
 ### Errores de un envío
 
 | `code` | `retryable` | Cuándo |
 |---|---|---|
 | `invalid_message` | no | Falta un campo, no es válido o el texto pasa del límite |
-| `unknown_event` | no | El `type` no existe |
+| `unknown_event` | no | Orbit no conoce ese `type` o `event` |
 | `conversation_not_found` | no | No existe, no participa, o hay un bloqueo entre los dos |
 | `messaging_not_allowed` | no | La otra persona ya no tiene cuenta activa, o quien envía no puede escribir |
 | `client_id_conflict` | no | Ese `client_id` ya se usó con otro texto o conversación |
@@ -153,7 +178,8 @@ descarta los repetidos por `id`.
 
 La app guarda el último `seq` seguido que tiene de cada conversación.
 
-1. Al recibir `connection.ready`, vuelve a pedir la lista de conversaciones.
+1. Al recibir `connection.ready`, vuelve a pedir la lista de conversaciones y el resumen de
+   notificaciones, por si se perdió algún evento silencioso.
 2. En las que tengan un `last_message.seq` mayor que el suyo, pide el historial con
    `after_seq=<el suyo>` hasta que `has_more` sea `false`.
 3. Reenvía los mensajes sin confirmar.
@@ -197,7 +223,7 @@ responden 404. Al desbloquear vuelve con su historial.
 **Reportar un mensaje.** Con la ruta que ya existe, `POST /reports/`, usando
 `resource_kind: "message"` y el id del mensaje. Solo puede hacerlo alguien de la conversación.
 
-## API interna (Orbit → core-api)
+## API interna para mensajes (Orbit → core-api)
 
 `POST /internal/v1/messages` en un puerto propio de la red interna, que no pasa por el gateway.
 Lleva `X-API-Key`, con una llave exclusiva para Orbit, y `X-Trace-ID`.
@@ -231,6 +257,31 @@ guardó el mensaje o **200** si ya existía:
 
 Orbit no reintenta por su cuenta: de eso se encarga la app, con el mismo `client_id`.
 
+## API interna para eventos silenciosos (core-api → Orbit)
+
+`POST /internal/v1/events` en un puerto propio de Orbit, solo de la red interna. Lleva `X-API-Key`,
+con una llave distinta de la que usa Orbit para llamar a core-api, y `X-Trace-ID`.
+
+```json
+{
+  "event": "notification.created",
+  "user_ids": [7],
+  "data": { "notification_id": "9f1c2b7e-1d0a-4a55-8b57-6a3b0c9d4e10" }
+}
+```
+
+Orbit lo entrega siempre con `type: "silent"`; por aquí no se pueden mandar mensajes del chat.
+Admite de 1 a 500 `user_ids` y hasta 4 KB de `data`.
+
+| Respuesta | Cuándo |
+|---|---|
+| 202 | Aceptado, aunque ningún destinatario esté conectado |
+| 400 | Falta un campo, no es válido o pasa del límite |
+| 401 | Llave incorrecta |
+
+core-api avisa después de guardar el cambio, sin retrasar la respuesta a quien lo hizo: espera a
+Orbit 2 segundos como máximo y, si falla, lo anota en los logs y sigue. No reintenta.
+
 ## Notificación push
 
 La envía core-api, no Orbit. Muestra el nombre de quien escribe, sin el texto del mensaje. Para
@@ -247,5 +298,5 @@ El texto de los mensajes, los tokens y las llaves. Para seguir un mensaje bastan
 
 ## Fuera de alcance
 
-Grupos, imágenes, «escribiendo…», confirmación de lectura para quien envía, y editar o borrar un
-mensaje propio.
+Otros eventos silenciosos además de `notification.created`, grupos, imágenes, «escribiendo…»,
+confirmación de lectura para quien envía, y editar o borrar un mensaje propio.
