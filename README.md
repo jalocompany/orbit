@@ -71,6 +71,19 @@ go build -o ws-test cmd/test-client/main.go
 ./ws-test user_2
 ```
 
+## ✅ Tests
+
+```bash
+make check   # módulos, formato, vet, build y pruebas: lo mismo que el CI
+make test    # solo las pruebas de Orbit
+```
+
+Las pruebas usan un bus en memoria, así que no necesitan RabbitMQ.
+
+## 📄 Contrato del chat
+
+[docs/contrato-chat.md](docs/contrato-chat.md) define los eventos y rutas que se van a construir.
+
 ## 🧪 Development & Mocks
 
 Orbit is designed to be independent of external APIs during development. By setting `CORE_API_URL=mock`, the system will use internal mocks for:
